@@ -334,6 +334,16 @@ void Bios::gd_exec(::dream::Memory& m) {
             if (gd_.read_remaining == 0 && gd_.read_total == 0)
                 gd_start_read();
             return;          // completes from the scheduler
+        // The read-request forms carry the same {sector, count, dest} as DMAREAD/PIOREAD but are
+        // a separate G1 command; MSR's Katana layer issues DMA_READ_REQ (0x1C) and MULTI_DMAREAD
+        // (0x26), which without a case here fall to default and return ILLEGALREQUEST, so the
+        // title spins polling a request that never completes.
+        case CMD_DMA_READ_REQ:
+        case CMD_PIOREADREQ:
+        case CMD_MULTI_DMAREAD:
+        case CMD_MULTI_PIOREAD:
+            gd_start_read();
+            return;          // completes from the scheduler
         case CMD_GETTOC2: {  // params: area, dest
             std::uint32_t toc[102];
             if (disc_)
