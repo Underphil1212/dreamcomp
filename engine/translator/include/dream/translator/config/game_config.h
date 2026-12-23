@@ -37,6 +37,13 @@ struct GameConfig {
     std::vector<std::uint32_t> extra_functions, exclude;
     std::optional<std::filesystem::path> symbols;  // resolved
     bool pointers = true, sweep = true;
+    // true: the boot program's own table entries carry signatures, so dispatch validates RAM
+    // bytes (docs/game-config.md, Overlays) — for titles that overwrite their load region.
+    bool binary_overlay = false;
+    // true: read every literal-pool word from memory at run time (the pool may have been
+    // rewritten — an overlay's header sits in it for MSR). Main-image form of a relocation's
+    // no_fold.
+    bool binary_no_fold = false;
 
     std::map<std::uint32_t, std::string> hle;    // guest address -> runtime handler name
     std::map<std::uint32_t, std::string> hooks;  // guest address -> hook name

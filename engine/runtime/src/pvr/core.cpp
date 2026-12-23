@@ -191,6 +191,7 @@ void Core::reset() {
     ta.reset();
     fifo_fill_ = 0;
     seen_ta_data_ = false;
+    texel_begin = texel_end = texel_width = texel_pitch = 0;
 }
 
 void Core::start_render() {
@@ -266,6 +267,11 @@ void Core::yuv_macroblock() {
     const std::uint32_t pitch = mbs_x * 16 * 2;  // bytes per output row
     const std::uint32_t mbx = yuv_index_ % mbs_x;
     const std::uint32_t mby = (yuv_index_ / mbs_x) % mbs_y;
+    // Where the whole texture lands: video memory wraps its 32 MB view at 8 MB.
+    texel_begin = base & 0x007FFFFFu;
+    texel_pitch = pitch;
+    texel_width = mbs_x * 16;
+    texel_end = texel_begin + pitch * 16 * mbs_y;
 
     const std::uint8_t* u = yuv_mb_.data();
     const std::uint8_t* v = u + 64;
@@ -349,6 +355,7 @@ void Core::write(std::uint32_t addr, std::uint32_t value, unsigned size) {
             yuv_fill_ = 0;
             yuv_index_ = 0;
             regs_[kTaYuvTexCnt >> 2] = 0;
+            texel_end = 0;  // nothing written at the new destination yet
             return;
         case kStartRender:
             start_render();

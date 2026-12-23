@@ -320,3 +320,51 @@ TEST_CASE("framebuffer: a written frame lands where the render target says") {
     REQUIRE(decode_framebuffer(display, vram.data(), vram.size(), pixels));
     CHECK(pixels[0] == 0xFFF8FCF8u);
 }
+
+TEST_CASE("framebuffer: the YUV converter's texels decode to RGB, scaled") {
+    // A 2x1 texel-pair row (four pixels): U,Y0,V,Y1 in little-endian byte order. Neutral chroma so
+    // the luma maps directly; a mid-grey and a black pixel check the BT.601 range shift.
+    std::vector<std::uint8_t> vram(4 * 1024, 0);
+    auto put_word = [&](std::size_t at, u32 u, u32 y0, u32 v, u32 y1) {
+        vram[at] = static_cast<std::uint8_t>(u);
+        vram[at + 1] = static_cast<std::uint8_t>(y0);
+        vram[at + 2] = static_cast<std::uint8_t>(v);
+        vram[at + 3] = static_cast<std::uint8_t>(y1);
+    };
+    const u32 base = 0x400;
+    put_word(base, 128, 128, 128, 128);    // pixels 0,1: grey
+    put_word(base + 4, 128, 16, 128, 16);  // pixels 2,3: black (Y=16 is the codec's floor)
+
+    YuvTexels texels;
+    texels.begin = base;
+    texels.end = base + 8;
+    texels.width = 4;  // four pixels across
+    texels.height = 1;
+    texels.pitch = 8;  // one row of eight bytes
+
+    std::vector<u32> out;
+    REQUIRE(decode_yuv_texels(texels, vram.data(), vram.size(), 4, 1, out));
+    REQUIRE(out.size() == 4);
+    const u32 grey = out[0];
+    CHECK((grey >> 24) == 0xFFu);  // opaque
+    CHECK((grey & 0xFFu) > 120);   // R ~ mid grey (BT.601 on Y=128, neutral chroma)
+    CHECK((grey & 0xFFu) < 145);
+    CHECK(((grey >> 8) & 0xFFu) > 120);
+    CHECK(((grey >> 8) & 0xFFu) < 145);
+    CHECK(((grey >> 16) & 0xFFu) > 120);
+    CHECK(((grey >> 16) & 0xFFu) < 145);
+    CHECK(out[0] == out[1]);  // both pixels of the pair share U/V, differ only by Y
+    for (unsigned c = 0; c < 3; ++c)  // the black pair maps to the codec's floor, near zero
+        CHECK(((out[2] >> (8 * c)) & 0xFFu) < 8);
+
+    // Scaling: a 4x1 texel image stretched to 8x2 samples every source pixel.
+    REQUIRE(decode_yuv_texels(texels, vram.data(), vram.size(), 8, 2, out));
+    REQUIRE(out.size() == 16);
+    CHECK(out[0] == grey);
+    CHECK((out[4] & 0xFFu) < 8);  // right half maps to the black pair
+
+    // An empty region is rejected rather than decoded as a zero-sized image.
+    YuvTexels empty = texels;
+    empty.end = empty.begin;
+    CHECK_FALSE(decode_yuv_texels(empty, vram.data(), vram.size(), 4, 1, out));
+}

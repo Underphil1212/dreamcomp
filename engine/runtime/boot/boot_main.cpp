@@ -435,6 +435,11 @@ struct Live {
         last_stream = stream;  // kept so F11 can write the list that drew what is on screen
         decoder.reset();
         decoder.feed_stream(stream.data(), stream.size());
+        // Whether the title itself submitted geometry this frame (before the engine's own
+        // background plane). A frame that drew none can still show pixels: a title that streams
+        // the YUV converter into the scan-out buffer (Metropolis Street Racer's boot video)
+        // never puts those pixels in a display list.
+        game_geometry_this_render = !decoder.frame().vertices.empty();
         // The plane the whole frame sits on is not in the stream: the title writes it into the
         // parameter buffer and points a register at it. Without it the screen behind the geometry
         // is whatever the renderer cleared to.
@@ -515,6 +520,23 @@ struct Live {
         return false;
     }
 
+    // If the YUV converter has written a texture into VRAM, describe it for the composite and return
+    // true: MSR streams its boot video through the converter into a region of its own (not the
+    // scan-out buffer), points the framebuffer at that, and shows the texels scaled to the screen.
+    // The renderer drew only its background plane over black there, so those pixels are composited
+    // over its output. There is no overlap test: the converter's destination and the display buffer
+    // are distinct regions of video memory, and the hardware shows the texels either way.
+    bool texels_cover_display(dream::render::YuvTexels& yuv) const {
+        if (!pvr_.texels_valid() || pvr_.texel_pitch == 0)
+            return false;
+        yuv.begin = pvr_.texel_begin;
+        yuv.end = pvr_.texel_end;
+        yuv.pitch = pvr_.texel_pitch;
+        yuv.width = pvr_.texel_width;
+        yuv.height = (pvr_.texel_end - pvr_.texel_begin) / pvr_.texel_pitch;
+        return yuv.height != 0 && yuv.width != 0;
+    }
+
     // Where the frame went, and optionally the frame itself. The address is always worked out,
     // because presentation needs to know which buffer holds what the renderer drew.
     void write_back() {
@@ -579,7 +601,20 @@ struct Live {
         // --scale visible: the window gets the full rendered resolution.
         // Not while a rebuilt target waits for its first render: its image is not drawn yet.
         from_renderer = described && fb.enabled && rendered_into(fb.address) && !await_render;
-        if (from_renderer) {
+        // A title that streams video through the YUV converter straight into VRAM (Metropolis Street
+        // Racer's boot video) puts those pixels in no display list: the renderer drew only its own
+        // background plane over black. When the converter has written texels covering the displayed
+        // buffer, decode them scaled to it and lay them over whatever was drawn. This replaces the
+        // old all-or-nothing "show the texels instead" gate, which never fired because a boot splash
+        // submits a background plane (so geometry is present) yet its picture is still the texels.
+        dream::render::YuvTexels yuv;
+        const bool show_yuv_texels = from_renderer && texels_cover_display(yuv);
+        yuv_over = false;
+        if (show_yuv_texels && dream::render::decode_yuv_texels(
+                                  yuv, memory_.vram(), dream::mem::DcMemory::kVramSize,
+                                  offscreen.width(), offscreen.height(), yuv_frame)) {
+            yuv_over = true;  // the texels are composited over the renderer's image below
+        } else if (from_renderer) {
             shown = fb;
             shown.width = offscreen.width();
             shown.height = offscreen.height();
@@ -662,7 +697,8 @@ struct Live {
         }
         const bool cpu_overlay = overlay_up && !overlay_px;
         const bool direct =
-            from_renderer && !offscreen.readback && !show_fps && !menu.is_open() && !cpu_overlay;
+            from_renderer && !yuv_over && !offscreen.readback && !show_fps && !menu.is_open() &&
+            !cpu_overlay;
         const std::uint32_t* source =
             direct ? nullptr : (from_renderer ? offscreen.pixels() : pixels.data());
         // Composited into the frame as it is handed to the GPU, so it costs no extra copy of the
@@ -671,6 +707,19 @@ struct Live {
         // another and usable as a reference image.
         if (direct) {
             // nothing to upload
+        } else if (yuv_over) {
+            // Streamed video: lay the converter's texels over the renderer's image, then hand that
+            // composite up. The texels are opaque where the video covers them and transparent (the
+            // converter wrote black) elsewhere, so a boot splash shows through around the picture.
+            std::uint32_t* px = yuv_frame.data();
+            const std::size_t n = static_cast<std::size_t>(offscreen.width()) * offscreen.height();
+            const std::uint32_t* base = offscreen.pixels();
+            for (std::size_t i = 0; i < n; ++i)
+                if ((px[i] >> 24) == 0)
+                    px[i] = base[i];  // texels transparent here: show what the renderer drew
+            if (show_fps)
+                draw_counter(px, shown.width, shown.height);
+            presenter.upload(cmd, px, shown.width, shown.height);
         } else if (cpu_overlay && source) {
             // dreamcomp: an extension overlay blends into the frame, which means reading it back.
             // The staging buffer `decorate` hands over is write-combined on some GPUs (reads cost
@@ -1105,6 +1154,7 @@ struct Live {
     std::uint32_t target_address = 0;
     std::uint64_t guest_frame = 0;
     std::vector<std::uint32_t> last_stream;
+    bool game_geometry_this_render = true;  // false only for a list the title drew no geometry into
     unsigned screenshots = 0, captures = 0;
     // The on-screen counter. Two numbers, because they answer different questions: how smooth it
     // looks (frames actually presented per second of wall clock) and whether it is keeping up
@@ -1144,6 +1194,11 @@ struct Live {
     bool writeback = false;       // --framebuffer-writeback
     bool shot_presented = false;  // --screenshot-presented
     bool have_frame = false, from_renderer = false, reported_error = false;
+    // The YUV converter's texels decoded to the display size, laid over the renderer's image for a
+    // frame whose picture is streamed video (see present()). `yuv_over` is set only when that decode
+    // succeeded this frame; the texel image then forces the CPU present path.
+    bool yuv_over = false;
+    std::vector<std::uint32_t> yuv_frame;
 
 private:
     dream::mem::DcMemory& memory_;
@@ -2552,7 +2607,7 @@ int main(int argc, char** argv) {
                             auto snap = [&](std::chrono::steady_clock::time_point t) {
                                 const double k = std::round(static_cast<double>((t - vb).count()) /
                                                             static_cast<double>(per.count()));
-                                return vb + per * static_cast<long long>(k);
+                                return vb + per * static_cast<std::chrono::steady_clock::duration::rep>(k);
                             };
                             const auto budget = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                                 sync.budget(period));
@@ -2855,7 +2910,9 @@ int main(int argc, char** argv) {
     (void)replay_self_check;
     (void)replay_only;
 #endif
-    dream::sh4::GuestFn entry = dream::sh4::find_function(cfg.entry);
+    // Pass the memory: a signature-checked entry (games that overwrite their load region) can
+    // only be dispatched when the launcher can read the bytes it was translated from.
+    dream::sh4::GuestFn entry = dream::sh4::find_function(cfg.entry, &sys.memory);
     if (!entry) {
         std::fprintf(stderr, "no translated function at entry 0x%08x\n", cfg.entry);
         return 2;

@@ -116,6 +116,8 @@ bool finish(const toml::table& t, const std::filesystem::path& dir, GameConfig& 
     c.binary_path = dir / bin;
     if (!t["binary"]["link_address"])
         c.link_address = c.load_address;
+    c.binary_overlay = t["binary"]["overlay"].value_or(false);
+    c.binary_no_fold = t["binary"]["no_fold"].value_or(false);
     if ((c.load_address & 0x1FFFFFFFu) != (c.link_address & 0x1FFFFFFFu)) {
         error = "binary.load_address and binary.link_address must alias the same RAM";
         return false;

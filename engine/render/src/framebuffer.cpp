@@ -121,13 +121,20 @@ bool describe_framebuffer(const std::uint32_t* pvr_regs, FramebufferInfo& out) {
 }
 
 bool decode_framebuffer(const FramebufferInfo& info, const std::uint8_t* vram,
-                        std::size_t vram_size, std::vector<std::uint32_t>& out) {
+                        std::size_t vram_size, std::vector<std::uint32_t>& out,
+                        const YuvTexels* texels) {
     const unsigned bpp = bytes_per_pixel(info.format);
     const std::size_t needed = static_cast<std::size_t>(info.address) +
                                static_cast<std::size_t>(info.height) *
                                    (static_cast<std::size_t>(info.width) + info.modulus) * bpp;
     if (needed > vram_size)
         return false;
+
+    // BT.601 in the integer form Flycast's converter uses.
+    const auto clamp8 = [](int v) -> u32 {
+        return v < 0 ? 0u : (v > 255 ? 255u : static_cast<u32>(v));
+    };
+    const bool have_texels = texels && texels->pitch >= 4 && texels->end > texels->begin;
 
     out.assign(static_cast<std::size_t>(info.width) * info.height, 0);
     // A 16-bit channel widened to eight bits gets its low bits from the concat field rather than
@@ -137,6 +144,24 @@ bool decode_framebuffer(const FramebufferInfo& info, const std::uint8_t* vram,
     std::size_t dst = 0;
     for (u32 y = 0; y < info.height; ++y) {
         for (u32 x = 0; x < info.width; ++x, at += bpp) {
+            // A pixel inside the converter's output region shows the texel covering it: one
+            // texel-pair word covers two pixels, and the texture appears scaled into the buffer.
+            if (have_texels && bpp == 2 && at >= texels->begin && at < texels->end) {
+                const std::size_t off = at - texels->begin;
+                const std::size_t texel_row = off / texels->pitch;
+                const std::size_t col = off - texel_row * texels->pitch;
+                if (off + 2 <= texels->end - texels->begin && col + 4 <= texels->pitch) {
+                    const u8* w = vram + texels->begin + texel_row * texels->pitch + (col & ~3u);
+                    const u32 word = w[0] | (w[1] << 8) | (w[2] << 16) | (w[3] << 24);
+                    const u32 yv = (col & 2) ? ((word >> 24) & 0xFFu) : ((word >> 8) & 0xFFu);
+                    const int c = static_cast<int>(yv) - 16, d = (word & 0xFF) - 128,
+                                e = ((word >> 16) & 0xFF) - 128;
+                    out[dst++] = pack_rgba(clamp8((298 * c + 409 * e + 128) >> 8),
+                                           clamp8((298 * c - 100 * d - 208 * e + 128) >> 8),
+                                           clamp8((298 * c + 516 * d + 128) >> 8), 255u);
+                    continue;
+                }
+            }
             switch (info.format) {
                 case FramebufferFormat::Rgb555: {
                     const u16 p = read16(vram + at);
@@ -167,6 +192,40 @@ bool decode_framebuffer(const FramebufferInfo& info, const std::uint8_t* vram,
             }
         }
         at += static_cast<std::size_t>(info.modulus) * bpp;
+    }
+    return true;
+}
+
+bool decode_yuv_texels(const YuvTexels& texels, const std::uint8_t* vram, std::size_t vram_size,
+                       std::uint32_t dst_width, std::uint32_t dst_height,
+                       std::vector<std::uint32_t>& out) {
+    if (texels.pitch < 4 || texels.width == 0 || texels.height == 0 || texels.end <= texels.begin ||
+        dst_width == 0 || dst_height == 0 || texels.end > vram_size)
+        return false;
+    const auto clamp8 = [](int v) -> u32 {
+        return v < 0 ? 0u : (v > 255 ? 255u : static_cast<u32>(v));
+    };
+    out.assign(static_cast<std::size_t>(dst_width) * dst_height, 0);
+    const u32 src_h = texels.height;
+    for (u32 y = 0; y < dst_height; ++y) {
+        const u32 sy = static_cast<u32>(static_cast<std::size_t>(y) * src_h / dst_height);
+        const std::size_t row = texels.begin + static_cast<std::size_t>(sy) * texels.pitch;
+        for (u32 x = 0; x < dst_width; ++x) {
+            const u32 sx = static_cast<u32>(static_cast<std::size_t>(x) * texels.width / dst_width);
+            const std::size_t col = static_cast<std::size_t>(sx) * 2;  // bytes into the row
+            const std::size_t word_off = col & ~3u;
+            if (row + word_off + 4 > vram_size || col + 4 > texels.pitch)
+                continue;
+            const u8* w = vram + row + word_off;
+            const u32 word = w[0] | (w[1] << 8) | (w[2] << 16) | (w[3] << 24);
+            const u32 yv = (col & 2) ? ((word >> 24) & 0xFFu) : ((word >> 8) & 0xFFu);
+            const int c = static_cast<int>(yv) - 16, d = (word & 0xFF) - 128,
+                        e = ((word >> 16) & 0xFF) - 128;
+            out[static_cast<std::size_t>(y) * dst_width + x] =
+                pack_rgba(clamp8((298 * c + 409 * e + 128) >> 8),
+                          clamp8((298 * c - 100 * d - 208 * e + 128) >> 8),
+                          clamp8((298 * c + 516 * d + 128) >> 8), 255u);
+        }
     }
     return true;
 }

@@ -97,6 +97,13 @@ public:
     // Counters
     std::uint64_t renders = 0, renders_done = 0, frame_swaps = 0, yuv_words = 0, texture_words = 0,
                   list_inits = 0;
+    // The last texture the YUV converter wrote, as a byte range of video memory plus its metrics:
+    // a title that points the framebuffer at this range (Metropolis Street Racer's boot video)
+    // shows 4:2:2 texels as screen pixels, and the presentation path has to decode them rather
+    // than read them as pixels. Invalid (texel_end <= texel_begin) when the guest reprogrammed
+    // TA_YUV_TEX_BASE/CTRL but has written no macroblocks at the new destination yet.
+    std::uint32_t texel_begin = 0, texel_end = 0, texel_width = 0, texel_pitch = 0;
+    bool texels_valid() const noexcept { return texel_end > texel_begin; }
     // Render time model: fixed cost plus per parameter word.
     std::uint64_t render_base_cycles = 200'000, render_cycles_per_word = 4;
 

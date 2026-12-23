@@ -50,10 +50,33 @@ bool describe_framebuffer(const std::uint32_t* pvr_regs, FramebufferInfo& out);
 bool describe_write_framebuffer(const std::uint32_t* pvr_regs, std::uint32_t width,
                                 std::uint32_t height, FramebufferInfo& out);
 
+// 4:2:2 texels (U,Y0,V,Y1 in little-endian byte order, the YUV converter's output layout) that
+// sit in video memory. A title that points the framebuffer scan-out at this region — Metropolis
+// Street Racer's boot video goes through the converter straight into the display buffer — shows
+// texels, not pixels: every 32-bit word covers two pixels, and the picture is the texture scaled
+// to the buffer, not the bytes read as 16-bit colour.
+struct YuvTexels {
+    std::uint32_t begin = 0, end = 0;  // byte range of video memory the texels occupy
+    std::uint32_t width = 0, height = 0;
+    std::uint32_t pitch = 0;  // bytes per texel row
+};
+
 // Decodes into `out` as RGBA8888, `width * height` pixels, row 0 at the top. Returns false when
-// the framebuffer would read outside video memory.
+// the framebuffer would read outside video memory. Pixels whose video-memory address lies in
+// `texels` (when given) are decoded from the texels that cover them instead of as pixels.
 bool decode_framebuffer(const FramebufferInfo& info, const std::uint8_t* vram,
-                        std::size_t vram_size, std::vector<std::uint32_t>& out);
+                        std::size_t vram_size, std::vector<std::uint32_t>& out,
+                        const YuvTexels* texels = nullptr);
+
+// Decodes the converter's 4:2:2 texels into `out` as RGBA8888, scaled to `dst_width * dst_height`
+// (nearest), row 0 at the top. The presentation path uses this when a title streams video through
+// the converter straight into VRAM and points the scan-out at it: the renderer drew its own geometry
+// (a background plane) over black and never saw these pixels, so they are composited over its
+// output here rather than read back as 16-bit colour. Returns false for an empty or out-of-range
+// region. `out` is resized to dst_width * dst_height.
+bool decode_yuv_texels(const YuvTexels& texels, const std::uint8_t* vram, std::size_t vram_size,
+                       std::uint32_t dst_width, std::uint32_t dst_height,
+                       std::vector<std::uint32_t>& out);
 
 // Where the hardware was told to write the next rendered frame.
 //

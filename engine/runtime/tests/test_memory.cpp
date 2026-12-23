@@ -37,6 +37,7 @@ TEST_CASE("memory: main RAM is reachable through every alias and mirror") {
     CHECK(m.read32(0x0C001000u) == 0x11223344u);  // P0 physical
     CHECK(m.read32(0xAC001000u) == 0x11223344u);  // P2 uncached
     CHECK(m.read32(0xCC001000u) == 0x11223344u);  // P3
+    CHECK(m.read32(0x60001000u) == 0x11223344u);  // area 3, offset-0 mirror (MSR's stream target)
     CHECK(m.read32(0x0D001000u) == 0x11223344u);  // 16 MB mirror inside the 64 MB area
     CHECK(m.read8(0x8C001000u) == 0x44u);         // little-endian
     CHECK(m.read16(0x8C001002u) == 0x1122u);

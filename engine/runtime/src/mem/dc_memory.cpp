@@ -125,6 +125,15 @@ DcMemory::Target DcMemory::resolve(std::uint32_t a, unsigned size, bool write) {
         t.bytes = ocram_.get() + (((a >> 13) & 1u) << 12) + (a & 0xFFFu);
         return t;
     }
+    // Area 3 (0x60000000+) is another mirror of main RAM: its offset-0 spelling is what the
+    // masked `phys` below cannot express (area 3 collapses onto area 0's ROM/flash window).
+    // Metropolis Street Racer streams into RAM through 0x6073xxxx; unmapped, those stores
+    // landed on the BIOS image and reads back gave zeros (a null function pointer jumped to).
+    if ((a & 0xE0000000u) == 0x60000000u) {
+        t.kind = Target::kBytes;
+        t.bytes = ram_.get() + (a & (kRamSize - 1));
+        return t;
+    }
     const std::uint32_t phys = a & 0x1FFFFFFFu;
     switch (phys >> 26) {
         case 0: {  // area 0: ROM, flash, registers, sound RAM

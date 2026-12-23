@@ -413,7 +413,7 @@ int translate_view(const dream::translator::GameConfig& cfg, const dream::transl
     // [hooks] (dreamcomp): "name" hooks entry and exit, "name@entry" / "name@exit" one side. Only
     // the main image view carries hooks; an address that is not a function entry here is fatal,
     // because a hook that silently never fires is the worst outcome.
-    if (!opt.overlay && stem.find("_reloc_") == std::string::npos) {
+    if (stem.find("_reloc_") == std::string::npos) {
         for (const auto& [addr, spec] : cfg.hooks) {
             const std::uint32_t at = to_link_space(cfg, addr);
             std::string name = spec;
@@ -532,7 +532,11 @@ int cmd_game(int argc, char** argv) {
     std::filesystem::create_directories(out_dir);
     std::vector<std::uint32_t> seeds{to_link_space(cfg, cfg.entry)};
     for (std::uint32_t a : cfg.extra_functions) seeds.push_back(to_link_space(cfg, a));
-    int rc = translate_view(cfg, img, seeds, cfg.id, out_dir, opt, cfg.symbols ? &syms : nullptr);
+    dream::translator::EmitOptions main_opt = opt;
+    main_opt.overlay = cfg.binary_overlay;          // MSR et al.: the boot program is itself an overlay
+    main_opt.fold_literals = !cfg.binary_no_fold;   // an overlay rewrites the boot file's pool
+    int rc = translate_view(cfg, img, seeds, cfg.id, out_dir, main_opt,
+                            cfg.symbols ? &syms : nullptr);
     // Relocated copies: the same bytes viewed at the address they execute from. A destination
     // that appears more than once (overlays) numbers its later units _2, _3, ...; the game's
     // CMakeLists derives the same names from the TOML.
